@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gh-insights"
+description = "Audit GitHub repositories for leaked files, broken code and missing basics"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+dynamic = ["version"]
+
+[project.urls]
+Source = "https://github.com/06navdeep06/GitHub-Insights"
+
+[project.scripts]
+gh-insights = "gh_insights.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "gh_insights.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

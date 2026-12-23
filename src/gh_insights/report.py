@@ -1,73 +1,80 @@
-from typing import Dict, List
+"""Turn audits into something to read, paste or parse."""
 
-def generate_markdown_report(username: str, repos_data: List[Dict]) -> str:
-    """Generate a markdown report from the repository data.
-    
-    Args:
-        username: GitHub username or organization name
-        repos_data: List of repository data dictionaries
-        
-    Returns:
-        Formatted markdown string
-    """
-    # Start building the markdown
-    markdown = f"# GitHub Insights Report for {username}\n\n"
-    
-    # Add summary section
-    total_repos = len(repos_data)
-    total_stars = sum(repo.get('stargazers_count', 0) for repo in repos_data)
-    total_forks = sum(repo.get('forks_count', 0) for repo in repos_data)
-    total_issues = sum(repo.get('open_issues', 0) for repo in repos_data)
-    total_prs = sum(repo.get('open_prs', 0) for repo in repos_data)
-    
-    markdown += "## Summary\n\n"
-    markdown += f"- **Total Repositories**: {total_repos}\n"
-    markdown += f"- **Total Stars**: {total_stars:,}\n"
-    markdown += f"- **Total Forks**: {total_forks:,}\n"
-    markdown += f"- **Total Open Issues**: {total_issues:,}\n"
-    markdown += f"- **Total Open PRs**: {total_prs:,}\n\n"
-    
-    # Add details for each repository
-    markdown += "## Repository Details\n\n"
-    
-    for repo in sorted(repos_data, key=lambda x: x.get('stargazers_count', 0), reverse=True):
-        markdown += f"### [{repo['name']}]({repo['html_url']})\n"
-        markdown += f"{repo['description']}\n\n"
-        
-        # Stats
-        markdown += "**Stats:**  \n"
-        markdown += f"⭐ **Stars:** {repo.get('stargazers_count', 0):,}  "
-        markdown += f"🍴 **Forks:** {repo.get('forks_count', 0):,}  "
-        markdown += f"📝 **Open Issues:** {repo.get('open_issues', 0):,}  "
-        markdown += f"🔀 **Open PRs:** {repo.get('open_prs', 0):,}\n\n"
-        
-        # Top contributors
-        if repo.get('top_contributors'):
-            markdown += "**Top Contributors:**\n"
-            for i, contributor in enumerate(repo['top_contributors'], 1):
-                markdown += (
-                    f"{i}. [{contributor['login']}](https://github.com/{contributor['login']}): "
-                    f"{contributor['contributions']:,} commits\n"
-                )
-        else:
-            markdown += "*No contributor data available*\n"
-        
-        # Check if we should create an issue (more than 20 open issues)
-        if repo.get('open_issues', 0) > 20:
-            markdown += "\n> ⚠️ **Note:** This repository has more than 20 open issues. "
-            markdown += "Consider creating an issue to track them.\n"
-        
-        markdown += "\n---\n\n"
-    
-    return markdown
+import json
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Optional
 
-def save_report(report: str, filename: str = "github_insights_report.md") -> None:
-    """Save the markdown report to a file.
-    
-    Args:
-        report: Markdown formatted report string
-        filename: Output filename (default: github_insights_report.md)
-    """
-    with open(filename, 'w', encoding='utf-8') as f:
-        f.write(report)
-    print(f"Report saved to {filename}")
+from .checks import SEVERITIES, Finding, plural
+
+SHOWN = 6  # evidence lines per finding, except in JSON
+
+
+@dataclass
+class Audit:
+    name: str
+    findings: List[Finding] = field(default_factory=list)
+    meta: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+
+    def count(self, severity: str) -> int:
+        return sum(finding.severity == severity for finding in self.findings)
+
+
+def worst_first(audits: List[Audit]) -> List[Audit]:
+    return sorted(audits, key=lambda a: ([-a.count(s) for s in SEVERITIES], a.name.lower()))
+
+
+def _evidence(finding: Finding) -> List[str]:
+    extra = len(finding.evidence) - SHOWN
+    return finding.evidence[:SHOWN] + ([f"… and {extra:,} more"] if extra > 0 else [])
+
+
+def _summary(audits: List[Audit]) -> str:
+    counts = ", ".join(f"{sum(a.count(s) for a in audits)} {s}" for s in SEVERITIES)
+    return f"{plural(len(audits), 'repo')} checked: {counts}"
+
+
+def text(audits: List[Audit]) -> str:
+    lines: List[str] = []
+    for audit in worst_first(audits):
+        stars = f"  ({plural(audit.meta['stargazers_count'], 'star')})" if audit.meta else ""
+        lines += [f"{audit.name}{stars}", "-" * len(audit.name)]
+        if audit.error:
+            lines.append(f"  could not be checked: {audit.error}")
+        elif not audit.findings:
+            lines.append("  nothing to report")
+        for finding in audit.findings:
+            lines.append(f"  {finding.severity.upper():<7} {finding.title}  [{finding.check}]")
+            lines += [f"            {item}" for item in _evidence(finding)]
+            lines.append(f"          > {finding.fix}")
+        lines.append("")
+    return "\n".join(lines + [_summary(audits)])
+
+
+def markdown(audits: List[Audit]) -> str:
+    lines = ["# Repository audit", "", _summary(audits), "",
+             "| Repository | High | Medium | Low |", "|---|--:|--:|--:|"]
+    ordered = worst_first(audits)
+    for audit in ordered:
+        cells = ["not checked", "", ""] if audit.error else [str(audit.count(s)) for s in SEVERITIES]
+        lines.append(f"| {audit.name} | {' | '.join(cells)} |")
+    for audit in ordered:
+        if not audit.findings and not audit.error:
+            continue
+        lines += ["", f"## {audit.name}", ""]
+        if audit.error:
+            lines.append(f"Could not be checked: {audit.error}")
+        for finding in audit.findings:
+            lines.append(f"- [ ] **{finding.severity}** · {finding.title}. {finding.fix}")
+            lines += [f"  - `{item.replace('`', '')}`" for item in _evidence(finding)]
+    return "\n".join(lines) + "\n"
+
+
+def as_json(audits: List[Audit]) -> str:
+    return json.dumps([
+        {"name": audit.name, "error": audit.error, "findings": [asdict(f) for f in audit.findings]}
+        for audit in worst_first(audits)
+    ], indent=2)
+
+
+FORMATS = {"text": text, "markdown": markdown, "json": as_json}
