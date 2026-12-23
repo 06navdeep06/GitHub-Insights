@@ -1,3 +1,3 @@
-""GitHub Insights - A tool to fetch and analyze GitHub repository statistics."""
+"""Audit GitHub repositories for the problems visitors and attackers find first."""
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
